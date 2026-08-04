@@ -2,9 +2,9 @@
 
 ![A retro pixel-art AI operations agent standing inside a Kubernetes cluster, surrounded by guardrail shields, Prometheus gauges, and API gates, with glowing deterministic checks flowing toward a pod](https://implement1.github.io/img/building-guardrailed-ai-operations-agent-kubernetes/hero.png)
 
-I recently built a Kubernetes operations agent that combines LLM reasoning with Prometheus telemetry, Kubernetes APIs, approval controls, and deterministic recovery checks.
+I recently built a Kubernetes operations agent that combines LLM reasoning with Prometheus telemetry, Kubernetes APIs, approval controls, and recovery checks.
 
-The goal was not to give an LLM unrestricted `kubectl` access. The goal was to test whether an agent could **detect an application failure, correlate telemetry with cluster state, propose a bounded remediation, respect approval policy, execute it, and prove the application recovered**.
+The goal was to test whether an agent could **detect an application failure, correlate telemetry with cluster state, propose a bounded remediation, respect approval policy, execute it, and prove the application recovered**.
 
 This post walks through that lab: what failed, how the agent diagnosed it, why the first recovery logic was not good enough, and what made the final version trustworthy.
 
@@ -12,7 +12,7 @@ This post walks through that lab: what failed, how the agent diagnosed it, why t
 
 ![A pixel-art diagram showing an operations agent receiving input from OpenAI, Anthropic, and Ollama providers, then querying Prometheus, PostgreSQL, and the Kubernetes API before acting on a demo web API](https://implement1.github.io/img/building-guardrailed-ai-operations-agent-kubernetes/architecture.png)
 
-The lab stacked a few simple pieces together:
+These are the main components of the stack:
 
 - **Reasoning layer:** OpenAI, Anthropic, or Ollama through a provider factory
 - **Operations agent:** the orchestrator that decides which tools to call
@@ -35,7 +35,7 @@ def create_provider(settings):
     raise ValueError("Unsupported LLM provider")
 ```
 
-That separation is the point: the reasoning model can change without changing Kubernetes permissions or safety controls. The LLM handles diagnosis and planning; deterministic code controls execution.
+The reasoning model can change without changing Kubernetes permissions or safety controls. The LLM handles diagnosis and planning; deterministic code controls execution.
 
 ## Injecting an Application-Level Failure
 
@@ -63,18 +63,18 @@ Ready: True
 Restart count: 0
 ```
 
-Prometheus told the real story. The application exposed `web_api_http_requests_total`, and the 5xx ratio reached almost `1.0` — essentially 100% failures.
+Prometheus detected the application failure, exposed `web_api_http_requests_total`, and the 5xx ratio reached almost `1.0` — essentially 100% failures.
 
-That created the exact scenario I wanted:
+That created the failure scenario:
 
 - **Kubernetes:** healthy
 - **Application traffic:** failing
 
-The gap between cluster health and application health is where a naive automation would silently do nothing, or worse, declare the incident already over.
+The gap between cluster health and application health is where automation would silently do nothing, or worse, declare the incident already over.
 
 ## Letting the Agent Investigate
 
-The agent gathered both telemetry and Kubernetes state through an intentionally simple observation loop:
+The agent gathered both telemetry and Kubernetes state through a simple observation loop:
 
 ```python
 for tool_name, params in [
@@ -107,7 +107,7 @@ That distinction matters:
 
 ## The First Recovery Logic Was Not Good Enough
 
-![A pixel-art dashboard showing Kubernetes reporting Ready while a Prometheus error-ratio graph stays pinned at 100 percent, illustrating the mismatch between pod state and real recovery](https://implement1.github.io/img/building-guardrailed-ai-operations-agent-kubernetes/recovery-verification.png)
+![A pixel-art dashboard split into two panels: a green Kubernetes pod marked READY and AVAILABLE on the left, and a red Prometheus 5xx error-ratio gauge pinned at 100 percent on the right, illustrating the mismatch between pod state and real recovery](https://implement1.github.io/img/building-guardrailed-ai-operations-agent-kubernetes/recovery-verification.png)
 
 My first implementation considered this sufficient:
 
@@ -152,6 +152,8 @@ Once the new process stopped generating 500s, Prometheus could legitimately retu
 
 ## Final Test
 
+![A pixel-art recovery verification dashboard split into two panels: a green Kubernetes pod marked READY and AVAILABLE on the left, and a Prometheus 5xx error-ratio graph descending from 100 percent to zero with three green checkmarks on the right](https://implement1.github.io/img/building-guardrailed-ai-operations-agent-kubernetes/final-verification.png)
+
 The agent restarted the failing workload and replaced:
 
 ```text
@@ -190,13 +192,13 @@ Only after three consecutive checks below the 5% threshold did the agent return:
 }
 ```
 
-The Prometheus graph showed the same pattern: failure ratio rising toward 100%, followed by a gradual decline after remediation. The agent waited for the application to prove itself, not just the cluster scheduler.
+The Prometheus graph showed the same pattern: failure ratio rising toward 100%, followed by a gradual decline after remediation. The agent waited for the application to be serving traffic, not just the cluster scheduler.
 
 ## Main Takeaway
 
 The most important part of this project was not connecting an LLM to Kubernetes. It was defining the boundary between probabilistic reasoning and deterministic control.
 
-My final model is:
+The final model is:
 
 ```text
 LLM
@@ -214,10 +216,10 @@ Prometheus + Kubernetes
 → independently verify the result
 ```
 
-That is the difference, in my view, between an AI infrastructure demo and a production-oriented operations agent.
+That is the difference, in my view, between an AI infrastructure demo and a production operations agent.
 
-The most satisfying part of the test was not when the agent restarted the workload. It was when the replacement Pod was already `Running` and `Ready`, but the agent effectively said:
+A production operations agent does not just restart pods. Unless and until the replacement pod is `Running`, `Ready`, and the application is healthy. The agent said:
 
 > **Not recovered yet.**
 
-It kept checking telemetry until the application itself proved it was healthy.
+It kept checking telemetry until the 500 error rate dropped to zero and the application was healthy.
